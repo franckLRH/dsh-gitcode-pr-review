@@ -1,0 +1,14 @@
+- insert:
+    - id: gitcode-pr-review
+      name: 'dsh-gitcode-pr-review'
+      config:
+        # 仓库清单，格式 owner/repo；页面可切换。只读取这些仓库的 open PR。
+        repos:
+          - Ascend/fbgemm-ascend
+          - Ascend/ops-rec
+          - Ascend/RecSDK
+        # 留空表示使用 DSH 当前默认模型（agentDefaultModel）。
+        provider: ''
+        model: ''
+        # 可选：P0-P3 会保存在本地结果里；提交行内评论时不会带级别标签。
+        maxFindings: 15

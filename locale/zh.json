@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "GitCode PR 检视",
+    "description": "在侧栏增加 PR 检视工作台：选择 GitCode 仓库、勾选打开的 PR 批量检视，查看候选意见并质疑问答，确认后把意见提交为行内检视评论。"
+  }
+}

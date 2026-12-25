@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "title": {
+    "en": "franckLRH DSH plugins",
+    "zh": "franckLRH 的 DSH 插件"
+  },
+  "plugins": [
+    {
+      "name": "dsh-gitcode-pr-review",
+      "title": {
+        "en": "GitCode PR review",
+        "zh": "GitCode PR 检视"
+      },
+      "description": {
+        "en": "GitCode PR review workspace: skill-driven review rules, batch reviews, Q&A on findings, inline comment publishing, /lgtm approvals, and natural-language PR commands.",
+        "zh": "GitCode PR 检视工作台：Skill 驱动的检视规则、批量检视、意见质疑、行内评论提交、/lgtm 加分和自然语言 PR 指令。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzNiIgaGVpZ2h0PSIzNiIgdmlld0JveD0iMCAwIDM2IDM2Ij4KICA8cGF0aCBkPSJNOSA0LjVoMTMuNUwyOCAxMHYxOS41YTIgMiAwIDAgMS0yIDJIOWEyIDIgMCAwIDEtMi0ydi0yM2EyIDIgMCAwIDEgMi0yWiIgZmlsbD0iI0VERjRGRiIgc3Ryb2tlPSIjMkY2RkVCIiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0yMi41IDQuNVYxMEgyOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMkY2RkVCIiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0xMSAxMy41aDlNMTEgMThoNk0xMSAyMi41aDQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzJGNkZFQiIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjI1LjIiIGN5PSIyNS4yIiByPSI3LjMiIGZpbGw9IiMxRjlENjMiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSIxLjYiLz4KICA8cGF0aCBkPSJtMjEuNiAyNS4zIDIuNCAyLjQgNC40LTQuOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgo8L3N2Zz4K",
+      "author": "franckLRH",
+      "homepage": "https://github.com/franckLRH/dsh-gitcode-pr-review#readme",
+      "repository": {
+        "url": "https://github.com/franckLRH/dsh-gitcode-pr-review"
+      },
+      "versions": []
+    }
+  ]
+}

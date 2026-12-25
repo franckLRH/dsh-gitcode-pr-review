@@ -1,0 +1,61 @@
+{
+  "name": "dsh-gitcode-pr-review",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "GitCode PR review workspace for DeepSeek Harness: list open pull requests, batch-review them with the Harness model, question candidate findings, and publish confirmed inline comments.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "gitcode.js",
+    "model.js",
+    "review.js",
+    "store.js",
+    "tokens.js",
+    "listing.js",
+    "stats.js",
+    "project-context.js",
+    "capability.js",
+    "commands.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "prompts",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.2 <0.4.0-0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "gitcode",
+    "pull-request",
+    "code-review"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/franckLRH/dsh-gitcode-pr-review.git"
+  },
+  "homepage": "https://github.com/franckLRH/dsh-gitcode-pr-review#readme"
+}

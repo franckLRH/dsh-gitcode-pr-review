@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "GitCode PR review",
+    "description": "Adds a PR review workspace to the sidebar. Choose a GitCode repository, select open pull requests, review them in a batch, question each finding, and publish confirmed findings as inline comments."
+  }
+}
