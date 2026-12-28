@@ -36,14 +36,16 @@ DeepSeek Harness 插件。左侧栏打开「PR 检视」后，可以选择一个
 也可以从 GitHub 安装：
 
 ```sh
-dsh plugin --profile <profile> add -w github:franckLRH/dsh-gitcode-pr-review#v0.1.0
+dsh plugin --profile <profile> add -w github:franckLRH/dsh-gitcode-pr-review#v0.1.1
 ```
 
-或从 Release 下载 `dsh-gitcode-pr-review-0.1.0.tgz` 后离线安装：
+或从 Release 下载 `dsh-gitcode-pr-review-0.1.1.tgz` 后离线安装：
 
 ```sh
-dsh plugin --profile <profile> add -w ./dsh-gitcode-pr-review-0.1.0.tgz
+dsh plugin --profile <profile> add -w ./dsh-gitcode-pr-review-0.1.1.tgz
 ```
+
+要求 DSH `>=0.4.0-rc.1 <0.5.0-0`。
 
 安装后在左侧栏出现「PR 检视」。Host 侧路由和 LLM 调用在安装后即可使用；如果 Profiles 页面提示需要重启，重启 DSH 后刷新页面。
 
