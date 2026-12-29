@@ -626,12 +626,27 @@ export async function buildReviewContext(options) {
       continue
     }
     const allowed = Math.min(settings.maxDiffCharsPerFile, diffBudget - overhead)
+    const shown = Math.min(file.annotated.length, allowed)
     const body = clip(file.annotated, allowed) || '（空 diff）'
-    diffBudget -= overhead + Math.min(file.annotated.length, allowed)
-    planned.push({ file, body, reason: null, suffix, section: `${header}${body}${footer}` })
+    diffBudget -= overhead + shown
+    planned.push({
+      file,
+      body,
+      reason: null,
+      suffix,
+      section: `${header}${body}${footer}`,
+      truncated: shown < file.annotated.length
+        ? {
+          shown,
+          original: file.annotated.length,
+          limit: file.annotated.length > settings.maxDiffCharsPerFile ? 'per-file' : 'total',
+        }
+        : null,
+    })
   }
   const included = planned.filter((entry) => entry.section !== undefined)
   const excluded = planned.filter((entry) => entry.section === undefined)
+  const truncatedDiffs = included.filter((entry) => entry.truncated !== null && entry.truncated !== undefined)
   const additions = files.reduce((sum, file) => sum + file.additions, 0)
   const deletions = files.reduce((sum, file) => sum + file.deletions, 0)
   const reviewedAdditions = included.reduce((sum, entry) => sum + entry.file.additions, 0)
@@ -729,6 +744,10 @@ export async function buildReviewContext(options) {
     }
     if (excluded.length > 40) omittedLines.push(`- 其余 ${excluded.length - 40} 个文件未列出`)
   }
+  for (const entry of truncatedDiffs) {
+    const reason = entry.truncated.limit === 'per-file' ? '超过单文件上限' : '总预算剩余不足'
+    omittedLines.push(`- ${entry.file.path}：diff 被截断（显示前 ${entry.truncated.shown} 字符 / 原长 ${entry.truncated.original} 字符，${reason}）`)
+  }
   for (const item of omitted) omittedLines.push(`- ${item}`)
 
   const parts = [
@@ -767,6 +786,12 @@ export async function buildReviewContext(options) {
     totalDiffComments: existingRead.totalDiff,
     existingCommentsTruncated: existingRead.truncated,
     omitted: omittedLines.slice(0, 80),
+    truncatedDiffs: truncatedDiffs.map((entry) => ({
+      path: entry.file.path,
+      shownChars: entry.truncated.shown,
+      originalChars: entry.truncated.original,
+      limit: entry.truncated.limit,
+    })),
     reviewedFiles: included.length,
     reviewedAdditions,
     reviewedDeletions,
@@ -795,6 +820,20 @@ function shrinkSettings(settings, scale) {
     maxProjectContextChars: shrink(settings.maxProjectContextChars, 4_000),
     maxExistingComments: shrink(settings.maxExistingComments, 10),
   }
+}
+
+/** Honest coverage warnings for a review whose diff context was not complete. */
+export function coverageWarnings(context) {
+  const warnings = []
+  if (context.reviewedFiles < context.fileCount) {
+    warnings.push(`本 PR 共 ${context.fileCount} 个文件，本次只展开了其中 ${context.reviewedFiles} 个文件的 diff，其余文件未检视。`)
+  }
+  if (Array.isArray(context.truncatedDiffs) && context.truncatedDiffs.length > 0) {
+    const shownNames = context.truncatedDiffs.slice(0, 3).map((item) => item.path)
+    const listedNames = shownNames.join('、') + (context.truncatedDiffs.length > shownNames.length ? ` 等 ${context.truncatedDiffs.length} 个` : '')
+    warnings.push(`有 ${context.truncatedDiffs.length} 个文件的 diff 被截断（${listedNames}），被截断部分未检视，可能漏报。`)
+  }
+  return warnings
 }
 
 /** Context scales tried in order; only a context-length failure moves to the next one. */
@@ -876,11 +915,9 @@ export async function runReview(options) {
           ...parsed.warnings,
         ]
       }
-      if (context.reviewedFiles < context.fileCount) {
-        parsed.warnings = [
-          `本 PR 共 ${context.fileCount} 个文件，本次只展开了其中 ${context.reviewedFiles} 个文件的 diff，其余文件未检视。`,
-          ...parsed.warnings,
-        ]
+      const coverage = coverageWarnings(context)
+      if (coverage.length > 0) {
+        parsed.warnings = [...coverage, ...parsed.warnings]
       }
       if (capability.resolution.fallbackReason) {
         parsed.warnings = [
@@ -893,6 +930,7 @@ export async function runReview(options) {
         contextText: context.text,
         contextChars: context.contextChars,
         omitted: context.omitted,
+        truncatedDiffs: context.truncatedDiffs,
         fileCount: context.fileCount,
         reviewedFiles: context.reviewedFiles,
         reviewedAdditions: context.reviewedAdditions,

@@ -57,7 +57,7 @@ function clampInteger(value, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.trunc(number)))
 }
 
-function normalizeSettings(raw) {
+export function normalizeSettings(raw) {
   const input = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
   const repos = Array.isArray(input.repos)
     ? [...new Set(input.repos
@@ -107,10 +107,10 @@ function normalizeSettings(raw) {
     reviewTimeoutMs: clampInteger(input.reviewTimeoutMs, 1_200_000, 30_000, 3_600_000),
     questionTimeoutMs: clampInteger(input.questionTimeoutMs, 600_000, 30_000, 1_800_000),
     apiTimeoutMs: clampInteger(input.apiTimeoutMs, 30_000, 5_000, 120_000),
-    maxDiffCharsPerFile: clampInteger(input.maxDiffCharsPerFile, 20_000, 2_000, 100_000),
-    maxTotalDiffChars: clampInteger(input.maxTotalDiffChars, 60_000, 5_000, 400_000),
+    maxDiffCharsPerFile: clampInteger(input.maxDiffCharsPerFile, 40_000, 2_000, 100_000),
+    maxTotalDiffChars: clampInteger(input.maxTotalDiffChars, 120_000, 5_000, 400_000),
     maxFileContextChars: clampInteger(input.maxFileContextChars, 20_000, 2_000, 200_000),
-    maxTotalFileContextChars: clampInteger(input.maxTotalFileContextChars, 40_000, 5_000, 400_000),
+    maxTotalFileContextChars: clampInteger(input.maxTotalFileContextChars, 60_000, 5_000, 400_000),
     maxContextFiles: clampInteger(input.maxContextFiles, 40, 1, 100),
     maxExistingComments: clampInteger(input.maxExistingComments, 60, 0, 200),
     questionContextChars: clampInteger(input.questionContextChars, 200_000, 20_000, 600_000),
@@ -640,6 +640,7 @@ export function apply(ctx, rawConfig = {}) {
         contextFile,
         contextChars: result.contextChars,
         omitted: result.omitted,
+        truncatedDiffs: result.truncatedDiffs || [],
         finishKind: result.finishKind,
         capability: result.capability || null,
       }

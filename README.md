@@ -36,13 +36,13 @@ DeepSeek Harness 插件。左侧栏打开「PR 检视」后，可以选择一个
 也可以从 GitHub 安装：
 
 ```sh
-dsh plugin --profile <profile> add -w github:franckLRH/dsh-gitcode-pr-review#v0.1.1
+dsh plugin --profile <profile> add -w github:franckLRH/dsh-gitcode-pr-review#v0.1.2
 ```
 
-或从 Release 下载 `dsh-gitcode-pr-review-0.1.1.tgz` 后离线安装：
+或从 Release 下载 `dsh-gitcode-pr-review-0.1.2.tgz` 后离线安装：
 
 ```sh
-dsh plugin --profile <profile> add -w ./dsh-gitcode-pr-review-0.1.1.tgz
+dsh plugin --profile <profile> add -w ./dsh-gitcode-pr-review-0.1.2.tgz
 ```
 
 要求 DSH `>=0.4.0-rc.1 <0.5.0-0`。
@@ -111,8 +111,10 @@ repos:
 | `maxFindings` | 15 | 单个 PR 最多保留的候选意见数 |
 | `maxTokens` | 不设置 | 传给模型的输出上限；不设置时使用模型自身的上限。设置过小可能让推理模型在产出正文前就用完预算 |
 | `concurrency` | 2 | 同时检视的 PR 数（1-4） |
-| `maxTotalDiffChars` | 60000 | 单个 PR 的 diff 总预算（文件头也计入预算） |
-| `maxTotalFileContextChars` | 40000 | 单个 PR 的 head 文件全文总预算 |
+| `maxDiffCharsPerFile` | 40000 | 单个文件 diff 的字符上限 |
+| `maxTotalDiffChars` | 120000 | 单个 PR 的 diff 总预算（文件头也计入预算）；超出时后面的文件不展开，已在展开的文件也可能被截断 |
+| `maxFileContextChars` | 20000 | 单个变更文件的 head 全文上限 |
+| `maxTotalFileContextChars` | 60000 | 单个 PR 的 head 文件全文总预算 |
 | `reviewTimeoutMs` | 1200000 | 一次检视的模型调用超时（20 分钟）。实测 10 万字符左右的上下文可能需要 11 分钟；大 PR 可以调大 |
 | `maxContextFiles` | 40 | 最多读取多少个变更文件的 head 全文 |
 | `maxExistingComments` | 60 | 检视时提供给模型查重的已有行内意见数 |
@@ -238,7 +240,7 @@ PR 列表筛选工具栏下方有一个文本输入框，输入后按回车或�
 - 意见锚点只接受 diff 中的**新增行**（`+ [Lxxx]`）；锚点不合法、分类不合法或格式不完整的意见会被丢弃，原因显示在「丢弃/警告」里。
 - 已合入或已关闭的 PR 不检视。
 - 同一 PR 的同一 head 默认跳过重复检视；详情页的「重新检视此 PR」会强制重跑。
-- 一次检视上限由 diff/文件/输出预算控制，超出部分会被截断并在上下文中标记。
+- 一次检视上限由 diff/文件/输出预算控制：默认单个 PR 的 diff 总预算为 120000 字符、单文件 40000 字符、head 全文总预算 60000 字符。超出预算时会被截断或让后面的文件不展开，并在上下文末尾的「上下文缺失或截断说明」、`omitted` 和 `warnings` 中写明（含被截断的文件）；更小的率模型或很大的 PR 可以在 profile 的 `gitcode-pr-review` 行提高这些预算。
 - 提交写操作不重试。网络超时或 GitCode 5xx 会把该意见标记为「提交结果未知」；15 秒后可重试，重试前会先查远端是否已有完全相同的评论，避免重复提交。
 - 检视上下文不完整（文件 diff 或 head 全文因预算被省略/截断）时，详情页会显示警告并列出被省略的条目；被截断的上下文可能意味着漏报。
 - 检视失败的原因会写入 `state.json` 的 `failures` 数组（最近 50 条，含阶段、错误码、原始错误信息、模型、已尝试的上下文规模），失败次数也会显示在顶部统计里。
