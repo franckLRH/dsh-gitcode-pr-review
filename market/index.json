@@ -57,6 +57,18 @@
           "engines": {
             "dsh": ">=0.4.0-rc.1 <0.5.0-0"
           }
+        },
+        {
+          "version": "0.2.0",
+          "publishTimestamp": 1798516065,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/franckLRH/dsh-gitcode-pr-review",
+            "commit": "f0f4b8bba445d4434b53ea009b853506ca7f01f5"
+          },
+          "engines": {
+            "dsh": ">=0.4.0-rc.1 <0.5.0-0"
+          }
         }
       ]
     }
