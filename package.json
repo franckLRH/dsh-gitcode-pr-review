@@ -1,6 +1,6 @@
 {
   "name": "dsh-gitcode-pr-review",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "GitCode PR review workspace for DeepSeek Harness: list open pull requests, batch-review them with the Harness model, question candidate findings, and publish confirmed inline comments.",

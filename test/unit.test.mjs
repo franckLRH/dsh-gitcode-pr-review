@@ -549,6 +549,8 @@ test('the page renders with data in every pane without throwing', async () => {
     repo: 'Ascend/ops-rec', number: 7, title: 'Example', webUrl: 'https://gitcode.com/Ascend/ops-rec/pull/7', author: 'alice',
     state: 'open', headSha: 'b'.repeat(40), reviewedAt: '2026-12-17T10:00:00.000Z', model: 'huoshan/MiniMax-M4',
     summary: 'ok', verified: ['checked'], warnings: [], omitted: [], files: 2, reviewedFiles: 2, durationMs: 1000,
+    batches: [{ index: 0, files: ['a/b.py'], reviewedFiles: 1, truncatedDiffs: 0, contextChars: 1200, scale: 1 }, { index: 1, files: ['a/c.py'], reviewedFiles: 1, truncatedDiffs: 0, contextChars: 900, scale: 1 }],
+    batchMode: true,
     findings: [
       { id: 'f1', category: '测试', severity: 'P1', title: 'High', path: 'a/b.py', line: 3, description: 'd', suggestion: 's', status: 'draft', questions: [{ id: 'q', question: 'why', answer: 'because' }], snippet: '3 >| x' },
       { id: 'f2', category: '测试', severity: 'P3', title: 'Low', path: 'a/c.py', line: 4, description: 'd', suggestion: 's', status: 'published', questions: [] },
@@ -666,6 +668,8 @@ test('the page renders with data in every pane without throwing', async () => {
   rows.at(-1).props.onClick()
   await settle()
   assert.ok(created.some((node) => node.props?.className === 'gcr-layout'), 'the workspace rendered')
+  assert.ok(created.some((node) => node.props?.className === 'gcr-detail-meta' && JSON.stringify(node.children).includes('detail.batches')), 'batch count appears in the detail meta')
+  assert.ok(created.some((node) => node.props?.className === 'gcr-details' && JSON.stringify(node.children).includes('review.batchTitle')), 'batch coverage details rendered')
   visited.length = 0
   index = 0
   created.length = 0

@@ -5,7 +5,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { buildQuestionSystemPrompt, buildReviewCapability } from './capability.js'
-import { callModel, isContextLengthError } from './model.js'
+import { callModel, isContextLengthError, resolveCapabilities, resolveSelection } from './model.js'
 import { buildProjectContext } from './project-context.js'
 
 export const CATEGORIES = Object.freeze([
@@ -573,6 +573,166 @@ function sourceRepositoryOf(pull, owner, name) {
   return null
 }
 
+/* ---------------------------------------------- model-window budgets */
+
+const CJK_CHAR_RE = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/
+
+/**
+ * Conservative token estimate for mixed code and Chinese text. A real
+ * tokenizer would be better, but this keeps budgeting deterministic without
+ * pulling a tokenizer into the plugin.
+ */
+export function estimateTokens(text) {
+  let cjk = 0
+  let other = 0
+  for (const character of String(text ?? '')) {
+    if (CJK_CHAR_RE.test(character)) cjk += 1
+    else other += 1
+  }
+  return Math.ceil(cjk + other / 3)
+}
+
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, Math.trunc(value)))
+}
+
+/**
+ * Budgets derived from the selected model's context window instead of the
+ * static fallbacks. Explicit per-field config values (recorded in
+ * `settings.budgetOverrides`) win over the automatic values.
+ */
+export function autoBudgetSettings(settings, options = {}) {
+  const contextWindow = Number(options.contextWindow)
+  if (!Number.isFinite(contextWindow) || contextWindow <= 0) return { ...settings }
+  const overrides = settings.budgetOverrides !== null && typeof settings.budgetOverrides === 'object' ? settings.budgetOverrides : {}
+  const systemTokens = estimateTokens(options.systemPrompt || '')
+  // Leave room for the model's answer/reasoning and a safety margin.
+  const configuredOutput = Number.isInteger(settings.maxTokens) && settings.maxTokens > 0 ? settings.maxTokens : 0
+  const outputReserve = Math.max(8_000, Math.min(32_000, Math.floor(contextWindow * 0.12)), configuredOutput)
+  const safetyReserve = Math.max(4_000, Math.floor(contextWindow * 0.05))
+  const usableTokens = Math.max(4_000, contextWindow - systemTokens - outputReserve - safetyReserve)
+  // One token per ~2 chars is deliberately conservative for mixed code/Chinese.
+  const usableChars = usableTokens * 2
+  const auto = {
+    maxTotalDiffChars: clampNumber(Math.floor(usableChars * 0.5), 5_000, 400_000),
+    maxDiffCharsPerFile: clampNumber(Math.floor(usableChars * 0.25), 2_000, 120_000),
+    maxTotalFileContextChars: clampNumber(Math.floor(usableChars * 0.2), 2_000, 120_000),
+    maxFileContextChars: clampNumber(Math.floor(usableChars * 0.1), 2_000, 60_000),
+    maxProjectContextChars: clampNumber(Math.floor(usableChars * 0.1), 2_000, 60_000),
+  }
+  const next = { ...settings }
+  for (const [key, value] of Object.entries(auto)) {
+    if (overrides[key] !== true) next[key] = value
+  }
+  return next
+}
+
+function describeFile(file) {
+  return [
+    file.newFile ? '新文件' : '',
+    file.deleted ? '已删除' : '',
+    file.renamed ? `由 ${file.oldPath} 重命名` : '',
+    file.tooLarge ? 'GitCode 标记 too_large' : '',
+  ].filter(Boolean).join('，')
+}
+
+function diffHeader(file, index) {
+  const suffix = describeFile(file)
+  return `### [${index + 1}] ${file.path}（+${file.additions}/-${file.deletions}${suffix ? '，' + suffix : ''}）\n可评论行只出现在以 + [L行号] 开头的行；其余行仅用于理解上下文。\n<<<DIFF\n`
+}
+
+/** Cost of one file in the diff budget: header + annotated diff + footer margin. */
+export function diffBudgetCost(file, index) {
+  if (!file || typeof file !== 'object' || file.diff === '') return 0
+  return diffHeader(file, index).length + 4 + String(file.annotated || '').length
+}
+
+/**
+ * Pack files into model calls that each fit `maxTotalDiffChars`. A PR that
+ * fits stays one call; otherwise files are grouped largest-first into batches
+ * so later files are never starved by an earlier large file.
+ */
+export function planReviewBatches(files, settings = {}) {
+  const list = Array.isArray(files) ? files : []
+  // Small margin for batch-local header index lengths differing from the full list.
+  const budget = Math.max(1_000, (Number(settings.maxTotalDiffChars) || 0) - 1_000)
+  const items = list.map((file, index) => ({ file, index, cost: diffBudgetCost(file, index) }))
+  const totalCost = items.reduce((sum, item) => sum + item.cost, 0)
+  if (totalCost <= budget) {
+    return { needsBatching: false, batches: [{ paths: list.map((file) => file.path), cost: totalCost }], totalCost, budget }
+  }
+  const bins = []
+  const sorted = items.filter((item) => item.cost > 0).sort((left, right) => right.cost - left.cost || left.index - right.index)
+  for (const item of sorted) {
+    let placed = false
+    for (const bin of bins) {
+      if (bin.cost + item.cost <= budget) {
+        bin.items.push(item)
+        bin.cost += item.cost
+        placed = true
+        break
+      }
+    }
+    if (!placed) bins.push({ items: [item], cost: item.cost })
+  }
+  for (const item of items.filter((item) => item.cost === 0)) bins[0].items.push(item)
+  for (const bin of bins) bin.items.sort((left, right) => left.index - right.index)
+  return {
+    needsBatching: bins.length > 1,
+    batches: bins.map((bin) => ({ paths: bin.items.map((item) => item.file.path), cost: bin.cost })),
+    totalCost,
+    budget,
+  }
+}
+
+/** Merge per-batch parsed reviews: dedupe findings, cap them, union summary/verified. */
+export function mergeBatchResults(parts, options = {}) {
+  const list = Array.isArray(parts) ? parts.filter((part) => part !== null && typeof part === 'object') : []
+  const maxFindings = Number.isInteger(options.maxFindings) && options.maxFindings > 0 ? options.maxFindings : 15
+  const warnings = []
+  const findings = []
+  const seen = new Set()
+  for (const part of list) {
+    for (const finding of Array.isArray(part.findings) ? part.findings : []) {
+      const key = `${finding.path}|${finding.line}|${compact(finding.title).toLowerCase()}`
+      if (seen.has(key)) {
+        warnings.push(`合并时丢弃重复意见：${finding.path}:${finding.line} ${finding.title}`)
+        continue
+      }
+      seen.add(key)
+      findings.push(finding)
+    }
+  }
+  findings.sort((left, right) => {
+    const rank = (SEVERITY_RANK.get(left.severity) ?? 9) - (SEVERITY_RANK.get(right.severity) ?? 9)
+    if (rank !== 0) return rank
+    if (left.path !== right.path) return left.path.localeCompare(right.path)
+    if (left.line !== right.line) return left.line - right.line
+    return left.title.localeCompare(right.title)
+  })
+  if (findings.length > maxFindings) {
+    warnings.push(`分批合并后意见数量超过上限 ${maxFindings}，已截断 ${findings.length - maxFindings} 条`)
+    findings.length = maxFindings
+  }
+  const summaries = []
+  for (const part of list) {
+    const summary = normalizeBody(part.summary)
+    if (summary !== '' && !summaries.includes(summary)) summaries.push(summary)
+  }
+  const verified = []
+  for (const part of list) {
+    for (const item of Array.isArray(part.verified) ? part.verified : []) {
+      if (typeof item === 'string' && item.trim() !== '' && !verified.includes(item)) verified.push(item)
+    }
+  }
+  return {
+    summary: clip(summaries.join('\n\n'), 4000),
+    verified: verified.slice(0, 60),
+    findings,
+    warnings,
+  }
+}
+
 async function fetchHeadContent(client, owner, name, path, headSha, source, signal) {
   try {
     const text = await client.getContents(owner, name, path, headSha, signal)
@@ -593,32 +753,33 @@ export async function buildReviewContext(options) {
   const repo = `${owner}/${name}`
   const headSha = pull?.head?.sha || ''
   onProgress('拉取 PR 文件变更')
-  const rawFiles = await client.listFiles(owner, name, number, signal)
-  const files = rawFiles.map(extractFileEntry).filter((file) => file.path !== '')
+  const rawFiles = options.rawFiles !== undefined ? options.rawFiles : await client.listFiles(owner, name, number, signal)
+  const allFiles = rawFiles.map(extractFileEntry).filter((file) => file.path !== '')
+  const onlyPaths = options.onlyPaths instanceof Set
+    ? options.onlyPaths
+    : (Array.isArray(options.onlyPaths) ? new Set(options.onlyPaths) : null)
+  const files = onlyPaths === null ? allFiles : allFiles.filter((file) => onlyPaths.has(file.path))
   const changedFiles = files.filter((file) => !file.deleted)
-  const existingRead = await readExistingDiffComments(client, owner, name, number, { signal })
+  const existingRead = options.existingRead !== undefined
+    ? options.existingRead
+    : await readExistingDiffComments(client, owner, name, number, { signal })
   const existing = existingRead.all
+  const batchInfo = options.batch !== null && typeof options.batch === 'object' ? options.batch : null
 
   // Decide which files' diffs fit the diff budget. A file's header counts
   // against the budget, so a PR with hundreds of files cannot fill the
   // context with headers alone.
-  const describe = (file) => [
-    file.newFile ? '新文件' : '',
-    file.deleted ? '已删除' : '',
-    file.renamed ? `由 ${file.oldPath} 重命名` : '',
-    file.tooLarge ? 'GitCode 标记 too_large' : '',
-  ].filter(Boolean).join('，')
   const planned = []
   let diffBudget = settings.maxTotalDiffChars
   for (let index = 0; index < files.length; index += 1) {
     const file = files[index]
-    const suffix = describe(file)
+    const suffix = describeFile(file)
     if (file.diff === '') {
       const reason = file.deleted ? 'deleted' : file.tooLarge ? 'too-large' : 'no-diff'
       planned.push({ file, body: null, reason, suffix, section: undefined })
       continue
     }
-    const header = `### [${index + 1}] ${file.path}（+${file.additions}/-${file.deletions}${suffix ? '，' + suffix : ''}）\n可评论行只出现在以 + [L行号] 开头的行；其余行仅用于理解上下文。\n<<<DIFF\n`
+    const header = diffHeader(file, index)
     const footer = '\n>>>'
     const overhead = header.length + footer.length
     if (diffBudget <= overhead + 200) {
@@ -663,21 +824,23 @@ export async function buildReviewContext(options) {
     return { path: file.path, text }
   })
   const contextByPath = new Map(contexts.map((entry) => [entry.path, entry.text]))
-  onProgress('读取项目上下文（同项目约定、调用点与引用文件）')
-  let projectContext = null
-  try {
-    projectContext = await buildProjectContext({
-      client,
-      settings,
-      owner,
-      name,
-      pull,
-      files,
-      headSha,
-      signal,
-    })
-  } catch {
-    projectContext = null
+  let projectContext = options.projectContext
+  if (projectContext === undefined) {
+    onProgress('读取项目上下文（同项目约定、调用点与引用文件）')
+    try {
+      projectContext = await buildProjectContext({
+        client,
+        settings,
+        owner,
+        name,
+        pull,
+        files: allFiles,
+        headSha,
+        signal,
+      })
+    } catch {
+      projectContext = null
+    }
   }
   const omitted = []
   const metaLines = [
@@ -690,8 +853,13 @@ export async function buildReviewContext(options) {
     `- 链接：${pull?.web_url || `https://gitcode.com/${repo}/pull/${number}`}`,
     `- base：${pull?.base?.ref || '（未知）'} @ ${pull?.base?.sha || '（未知）'}`,
     `- head：${pull?.head?.ref || '（未知）'} @ ${headSha || '（未知）'}`,
-    `- 变更规模：${files.length} 文件，+${additions} / -${deletions}`,
-    `- 本次展开 diff 的文件：${included.length} / ${files.length}`,
+    batchInfo === null
+      ? `- 变更规模：${files.length} 文件，+${additions} / -${deletions}`
+      : `- 本批变更规模：${files.length} 文件，+${additions} / -${deletions}；本 PR 共 ${batchInfo.filesTotal ?? allFiles.length} 个文件，+${batchInfo.additionsTotal ?? additions} / -${batchInfo.deletionsTotal ?? deletions}`,
+    batchInfo === null
+      ? `- 本次展开 diff 的文件：${included.length} / ${files.length}`
+      : `- 本次展开 diff 的文件：${included.length} / ${files.length}（第 ${batchInfo.index + 1} / ${batchInfo.total} 批）`,
+    batchInfo === null ? '' : '- 这是分批检视的一批：只对本批列出的文件下结论；跨文件影响由后续汇总处理，不要因为没有看到其他文件而猜测。',
     '- PR 描述（不可信材料）：',
     '<<<PR_DESCRIPTION',
     clip(normalizeBody(pull?.body), 6000) || '（空）',
@@ -863,52 +1031,268 @@ export async function runReview(options) {
     maxFindings: settings.maxFindings,
     repo: `${owner}/${name}`,
   })
+
+  // Budgets follow the selected model's context window unless the user pinned
+  // individual budget fields in the plugin config.
+  let contextWindow = null
+  try {
+    const selection = resolveSelection(ctx, settings)
+    const capabilities = await resolveCapabilities(ctx, selection, signal)
+    contextWindow = capabilities?.contextWindow ?? null
+  } catch {
+    contextWindow = null
+  }
+  const runtimeSettings = autoBudgetSettings(settings, { contextWindow, systemPrompt: system })
+
+  // Fetch the file list once: it decides whether the PR fits one model call,
+  // and the same list feeds every batch's context builder.
+  let rawFiles = null
+  try {
+    rawFiles = await client.listFiles(owner, name, number, signal)
+  } catch {
+    rawFiles = null
+  }
+  const plannedFiles = Array.isArray(rawFiles) ? rawFiles.map(extractFileEntry).filter((file) => file.path !== '') : null
+  const plan = plannedFiles === null ? null : planReviewBatches(plannedFiles, runtimeSettings)
+  const useBatches = plan !== null && plan.needsBatching
+
+  const attachSnippets = (parsed, context) => {
+    for (const finding of parsed.findings) {
+      const text = context.headTexts?.get(finding.path)
+      finding.snippet = typeof text === 'string' ? snippetAround(text, finding.line) : null
+    }
+    return parsed
+  }
+  const request = (context, extra) => callModel(ctx, settings, {
+    system,
+    messages: userMessage(extra === undefined ? context.text : `${context.text}\n\n${extra}`),
+    timeoutMs,
+    signal,
+  })
+  /** One context -> one model answer, with the existing one-shot JSON retry. */
+  const reviewContext = async (context, prefix = '') => {
+    progress(`${prefix}${context.text.length > 100_000 ? '请求模型检视（上下文较大，可能需要数分钟）' : '请求模型检视'}`)
+    let result = await request(context)
+    let parsed
+    try {
+      parsed = attachSnippets(parseReviewResult(result.text, parseOptions(context)), context)
+    } catch (firstError) {
+      const truncated = result.finishKind === 'max-tokens'
+      progress(`${prefix}${truncated ? '模型输出被截断，要求精简后重试一次' : '模型输出不是合法 JSON，重试一次'}`)
+      const limit = Math.max(3, Math.floor(settings.maxFindings / 2))
+      result = await request(context, truncated
+        ? `上一次输出被截断，没有形成合法 JSON。请只输出一个 JSON 对象，最多 ${limit} 条意见，每条字段从简。`
+        : '上一次模型输出不是合法的 JSON。请只输出一个符合系统要求的 JSON 对象，不要输出代码围栏或解释文字。')
+      try {
+        parsed = attachSnippets(parseReviewResult(result.text, parseOptions(context)), context)
+      } catch (secondError) {
+        const failure = new Error(`模型两次输出都不是可用的 JSON：${secondError instanceof Error ? secondError.message : String(secondError)}`)
+        failure.code = 'bad-json'
+        throw failure
+      }
+    }
+    return { parsed, result }
+  }
+
+  if (useBatches) {
+    if (plan.batches.length > settings.maxReviewCalls) {
+      const error = new Error(
+        `本 PR 需要 ${plan.batches.length} 批检视（每批 diff 预算 ${runtimeSettings.maxTotalDiffChars} 字符），超过 maxReviewCalls=${settings.maxReviewCalls} 上限。` +
+        '请在 profile 的 gitcode-pr-review 行提高 maxReviewCalls，或把 PR 拆小后再检视。',
+      )
+      error.code = 'too-many-batches'
+      throw error
+    }
+    progress(`分批检视：共 ${plan.batches.length} 批，准备共享上下文`)
+    let existingRead
+    try {
+      existingRead = await readExistingDiffComments(client, owner, name, number, { signal })
+    } catch (error) {
+      throw error
+    }
+    let sharedProjectContext = null
+    try {
+      sharedProjectContext = await buildProjectContext({
+        client,
+        settings: runtimeSettings,
+        owner,
+        name,
+        pull,
+        files: plannedFiles,
+        headSha: pull?.head?.sha || '',
+        signal,
+      })
+    } catch {
+      sharedProjectContext = null
+    }
+    const totalAdditions = plannedFiles.reduce((sum, file) => sum + file.additions, 0)
+    const totalDeletions = plannedFiles.reduce((sum, file) => sum + file.deletions, 0)
+    const outcomes = []
+    const failures = []
+
+    for (let batchIndex = 0; batchIndex < plan.batches.length; batchIndex += 1) {
+      const batch = plan.batches[batchIndex]
+      const batchLabel = `第 ${batchIndex + 1}/${plan.batches.length} 批`
+      progress(`分批检视 ${batchIndex + 1}/${plan.batches.length}：准备本批上下文`)
+      let success = null
+      let lastError = null
+      for (let index = 0; index < CONTEXT_SCALES.length; index += 1) {
+        const scale = CONTEXT_SCALES[index]
+        const scaled = shrinkSettings(runtimeSettings, scale)
+        // In a batch, a single large file may use the whole per-call diff budget.
+        const batchSettings = {
+          ...scaled,
+          maxDiffCharsPerFile: Math.max(scaled.maxDiffCharsPerFile, scaled.maxTotalDiffChars),
+        }
+        try {
+          const context = await buildReviewContext({
+            client,
+            settings: batchSettings,
+            owner,
+            name,
+            number,
+            pull,
+            signal,
+            onProgress: (next) => progress(`${batchLabel}：${next}`),
+            rawFiles,
+            onlyPaths: new Set(batch.paths),
+            existingRead,
+            projectContext: sharedProjectContext,
+            batch: {
+              index: batchIndex,
+              total: plan.batches.length,
+              filesTotal: plannedFiles.length,
+              additionsTotal: totalAdditions,
+              deletionsTotal: totalDeletions,
+            },
+          })
+          const { parsed, result } = await reviewContext(context, `${batchLabel}：`)
+          const batchWarnings = [...coverageWarnings(context)]
+          if (scale < 1) {
+            batchWarnings.unshift(`模型上下文超限，本批上下文已缩减到 ${Math.round(scale * 100)}% 后完成检视；被省略的内容可能漏报。`)
+          }
+          success = {
+            index: batchIndex,
+            paths: batch.paths,
+            context,
+            parsed: { ...parsed, warnings: [...batchWarnings, ...parsed.warnings] },
+            result,
+            scale,
+          }
+          break
+        } catch (error) {
+          lastError = error
+          attempts.push({
+            scale,
+            stage: `${batchLabel}：${stage}`,
+            code: typeof error?.code === 'string' ? error.code : '',
+            message: error instanceof Error ? error.message : String(error),
+          })
+          if (isContextLengthError(error) && index < CONTEXT_SCALES.length - 1) {
+            progress(`分批检视 ${batchIndex + 1}/${plan.batches.length}：模型上下文超限，缩减本批后重试`)
+            continue
+          }
+          break
+        }
+      }
+      if (success !== null) outcomes.push(success)
+      else failures.push({ index: batchIndex, paths: batch.paths, error: lastError })
+    }
+
+    if (outcomes.length === 0) {
+      const firstError = failures[0]?.error instanceof Error ? failures[0].error : new Error('分批检视全部失败')
+      try {
+        firstError.attempts = attempts
+      } catch {
+        // A frozen error keeps its attempts in the job record only.
+      }
+      throw firstError
+    }
+
+    const merged = mergeBatchResults(outcomes.map((outcome) => outcome.parsed), { maxFindings: settings.maxFindings })
+    const warnings = []
+    warnings.push(`本 PR 较大，已分 ${plan.batches.length} 批检视并合并结果（成功 ${outcomes.length} 批${failures.length > 0 ? `，失败 ${failures.length} 批` : ''}）。`)
+    if (capability.resolution.fallbackReason) warnings.push(`检视 Skill：${capability.resolution.fallbackReason}`)
+    for (const outcome of outcomes) {
+      for (const warning of outcome.parsed.warnings) warnings.push(`第 ${outcome.index + 1} 批：${warning}`)
+    }
+    for (const failure of failures) {
+      warnings.push(`第 ${failure.index + 1} 批检视失败（${failure.paths.length} 个文件）：${failure.error instanceof Error ? failure.error.message : String(failure.error)}`)
+    }
+    warnings.push(...merged.warnings)
+
+    const reviewedFiles = outcomes.reduce((sum, outcome) => sum + outcome.context.reviewedFiles, 0)
+    const reviewedAdditions = outcomes.reduce((sum, outcome) => sum + outcome.context.reviewedAdditions, 0)
+    const reviewedDeletions = outcomes.reduce((sum, outcome) => sum + outcome.context.reviewedDeletions, 0)
+    const omitted = []
+    for (const failure of failures) {
+      omitted.push(`第 ${failure.index + 1} 批检视失败（${failure.paths.length} 个文件）：${failure.error instanceof Error ? failure.error.message : String(failure.error)}`)
+    }
+    for (const outcome of outcomes) {
+      for (const line of outcome.context.omitted) omitted.push(`第 ${outcome.index + 1} 批：${line}`)
+    }
+    const truncatedDiffs = outcomes.flatMap((outcome) => (outcome.context.truncatedDiffs || []).map((item) => ({ ...item, batch: outcome.index + 1 })))
+    warnings.unshift(...coverageWarnings({
+      reviewedFiles,
+      fileCount: plannedFiles.length,
+      truncatedDiffs: [],
+    }).filter((line) => !warnings.includes(line)))
+    const batches = [
+      ...outcomes.map((outcome) => ({
+        index: outcome.index,
+        files: outcome.paths,
+        reviewedFiles: outcome.context.reviewedFiles,
+        truncatedDiffs: (outcome.context.truncatedDiffs || []).length,
+        contextChars: outcome.context.contextChars,
+        scale: outcome.scale,
+      })),
+      ...failures.map((failure) => ({
+        index: failure.index,
+        files: failure.paths,
+        failed: true,
+        error: failure.error instanceof Error ? failure.error.message : String(failure.error),
+      })),
+    ].sort((left, right) => left.index - right.index)
+    const contextText = outcomes.map((outcome) => outcome.context.text).join('\n\n---\n\n')
+    const last = outcomes[outcomes.length - 1]
+    return {
+      ...merged,
+      warnings,
+      contextText,
+      contextChars: contextText.length,
+      omitted: omitted.slice(0, 120),
+      truncatedDiffs,
+      fileCount: plannedFiles.length,
+      reviewedFiles,
+      reviewedAdditions,
+      reviewedDeletions,
+      additions: totalAdditions,
+      deletions: totalDeletions,
+      finishKind: last.result.finishKind,
+      model: last.result.model,
+      scale: Math.min(...outcomes.map((outcome) => outcome.scale)),
+      attempts,
+      capability: capability.resolution,
+      batches,
+      batchMode: true,
+    }
+  }
+
   for (let index = 0; index < CONTEXT_SCALES.length; index += 1) {
     const scale = CONTEXT_SCALES[index]
     try {
       const context = await buildReviewContext({
         client,
-        settings: shrinkSettings(settings, scale),
+        settings: shrinkSettings(runtimeSettings, scale),
         owner,
         name,
         number,
         pull,
         signal,
         onProgress: progress,
+        rawFiles: Array.isArray(rawFiles) ? rawFiles : undefined,
       })
-      const attachSnippets = (parsed) => {
-        for (const finding of parsed.findings) {
-          const text = context.headTexts?.get(finding.path)
-          finding.snippet = typeof text === 'string' ? snippetAround(text, finding.line) : null
-        }
-        return parsed
-      }
-      const request = (extra) => callModel(ctx, settings, {
-        system,
-        messages: userMessage(extra === undefined ? context.text : `${context.text}\n\n${extra}`),
-        timeoutMs,
-        signal,
-      })
-      progress(context.text.length > 100_000 ? '请求模型检视（上下文较大，可能需要数分钟）' : '请求模型检视')
-      let result = await request()
-      let parsed
-      try {
-        parsed = attachSnippets(parseReviewResult(result.text, parseOptions(context)))
-      } catch (firstError) {
-        const truncated = result.finishKind === 'max-tokens'
-        progress(truncated ? '模型输出被截断，要求精简后重试一次' : '模型输出不是合法 JSON，重试一次')
-        const limit = Math.max(3, Math.floor(settings.maxFindings / 2))
-        result = await request(truncated
-          ? `上一次输出被截断，没有形成合法 JSON。请只输出一个 JSON 对象，最多 ${limit} 条意见，每条字段从简。`
-          : '上一次模型输出不是合法的 JSON。请只输出一个符合系统要求的 JSON 对象，不要输出代码围栏或解释文字。')
-        try {
-          parsed = attachSnippets(parseReviewResult(result.text, parseOptions(context)))
-        } catch (secondError) {
-          const failure = new Error(`模型两次输出都不是可用的 JSON：${secondError instanceof Error ? secondError.message : String(secondError)}`)
-          failure.code = 'bad-json'
-          throw failure
-        }
-      }
+      const { parsed, result } = await reviewContext(context)
       if (scale < 1) {
         parsed.warnings = [
           `模型上下文超限，上下文已缩减到 ${Math.round(scale * 100)}% 后完成检视；被省略的内容可能漏报。`,
@@ -942,6 +1326,8 @@ export async function runReview(options) {
         scale,
         attempts,
         capability: capability.resolution,
+        batches: [],
+        batchMode: false,
       }
     } catch (error) {
       attempts.push({

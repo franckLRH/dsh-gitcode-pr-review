@@ -276,6 +276,11 @@ window.__ModuleLoader__.load({
       'warnings.title': 'Dropped / warnings',
       'review.omittedWarning': 'The review context was incomplete; issues in omitted or truncated files may be missing.',
       'review.omittedTitle': 'Context omitted / truncated ({count})',
+      'review.batchTitle': 'Batch coverage ({count} batches)',
+      'review.batchLine': 'Batch {index}: {files} files, {reviewed} reviewed{scale}',
+      'review.batchScale': ' (context reduced to {percent}%)',
+      'review.batchFailed': 'Batch {index} failed: {message}',
+      'detail.batches': 'Batched review: {count} batches',
       'review.coverage': 'Only {reviewed} of {total} files had their diff reviewed; the other files are outside this review.',
       'findings.empty': 'No new issues were found in this PR.',
       'finding.description': 'Problem',
@@ -605,6 +610,11 @@ window.__ModuleLoader__.load({
       'warnings.title': '丢弃/警告',
       'review.omittedWarning': '检视上下文不完整，被省略或截断的文件中可能还有未发现的问题。',
       'review.omittedTitle': '上下文缺失/截断（{count}）',
+      'review.batchTitle': '分批覆盖（{count} 批）',
+      'review.batchLine': '第 {index} 批：{files} 个文件，已展开 {reviewed} 个{scale}',
+      'review.batchScale': '（上下文缩减到 {percent}%）',
+      'review.batchFailed': '第 {index} 批失败：{message}',
+      'detail.batches': '分批检视：{count} 批',
       'review.coverage': '本 PR 共 {total} 个文件，本次只检视了其中 {reviewed} 个文件的 diff；其余文件不在本次检视范围内。',
       'findings.empty': '本 PR 未发现新引入的问题。',
       'finding.description': '问题描述',
@@ -3829,6 +3839,7 @@ window.__ModuleLoader__.load({
       const activeIsOpen = activePr !== null ? isOpen(activePr) : (review === null || (review.prState !== 'merged' && review.prState !== 'closed'))
       const activeLgtm = activePr !== null && activePr.lgtm !== null && activePr.lgtm !== undefined
       const omitted = review !== null && Array.isArray(review.omitted) ? review.omitted : []
+      const batches = review !== null && Array.isArray(review.batches) ? review.batches : []
       const visibleJobs = (Array.isArray(prData.jobs) ? prData.jobs : [])
         .filter((job) => job.status === 'queued' || job.status === 'running' || job.status === 'error' || job.status === 'skipped')
         .slice(-8)
@@ -4266,6 +4277,7 @@ window.__ModuleLoader__.load({
                     ? (review.capability.name || review.capability.requested || 'skill')
                     : t('settings.capabilityBuiltin'),
                 })) : null,
+                batches.length > 1 ? h('span', null, t('detail.batches', { count: batches.length })) : null,
                 activePr?.lgtm !== null && activePr?.lgtm !== undefined
                   ? h('span', { className: 'gcr-lgtm-badge' }, `✓ ${t('row.lgtm')}`)
                   : null,
@@ -4366,6 +4378,25 @@ window.__ModuleLoader__.load({
                 { className: 'gcr-warning', role: 'status' },
                 h('div', null, t('review.omittedWarning')),
                 h('details', { className: 'gcr-details' }, h('summary', null, t('review.omittedTitle', { count: omitted.length })), h('ul', null, omitted.map((item, index) => h('li', { key: index }, item)))),
+              )
+              : null,
+            batches.length > 1
+              ? h(
+                'details',
+                { className: 'gcr-details' },
+                h('summary', null, t('review.batchTitle', { count: batches.length })),
+                h('ul', null, batches.map((batch, index) => h(
+                  'li',
+                  { key: batch.index ?? index },
+                  batch.failed
+                    ? t('review.batchFailed', { index: (batch.index ?? index) + 1, message: batch.error || '' })
+                    : t('review.batchLine', {
+                      index: (batch.index ?? index) + 1,
+                      files: Array.isArray(batch.files) ? batch.files.length : 0,
+                      reviewed: batch.reviewedFiles ?? 0,
+                      scale: batch.scale && batch.scale < 1 ? t('review.batchScale', { percent: Math.round(batch.scale * 100) }) : '',
+                    }),
+                ))),
               )
               : null,
             review !== null

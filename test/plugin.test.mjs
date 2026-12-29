@@ -315,7 +315,7 @@ const ctx = {
         provider,
         id: model,
         name: model,
-        context: { contextWindow: 1234 },
+        context: { contextWindow: 1_000_000 },
         ...(model === 'other-model'
           ? { reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'high', name: 'High', description: 'More thinking' }], defaultEffort: 'off' } }
           : {}),

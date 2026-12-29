@@ -77,6 +77,11 @@ export function normalizeSettings(raw) {
       .map((value) => expandHome(value.trim()))
       .filter((value) => value !== ''))]
     : [...DEFAULT_LOCAL_REPO_ROOTS]
+  const budgetKeys = ['maxTotalDiffChars', 'maxDiffCharsPerFile', 'maxTotalFileContextChars', 'maxFileContextChars', 'maxProjectContextChars']
+  const budgetOverrides = {}
+  for (const key of budgetKeys) {
+    budgetOverrides[key] = input[key] !== undefined && input[key] !== null && input[key] !== ''
+  }
   const localRepos = {}
   if (input.localRepos !== null && typeof input.localRepos === 'object' && !Array.isArray(input.localRepos)) {
     for (const [repo, value] of Object.entries(input.localRepos)) {
@@ -107,10 +112,14 @@ export function normalizeSettings(raw) {
     reviewTimeoutMs: clampInteger(input.reviewTimeoutMs, 1_200_000, 30_000, 3_600_000),
     questionTimeoutMs: clampInteger(input.questionTimeoutMs, 600_000, 30_000, 1_800_000),
     apiTimeoutMs: clampInteger(input.apiTimeoutMs, 30_000, 5_000, 120_000),
+    // Static fallbacks for a model whose contextWindow is unknown; when it is
+    // known, autoBudgetSettings derives these from the window instead.
     maxDiffCharsPerFile: clampInteger(input.maxDiffCharsPerFile, 40_000, 2_000, 100_000),
     maxTotalDiffChars: clampInteger(input.maxTotalDiffChars, 120_000, 5_000, 400_000),
     maxFileContextChars: clampInteger(input.maxFileContextChars, 20_000, 2_000, 200_000),
     maxTotalFileContextChars: clampInteger(input.maxTotalFileContextChars, 60_000, 5_000, 400_000),
+    budgetOverrides,
+    maxReviewCalls: clampInteger(input.maxReviewCalls, 8, 1, 40),
     maxContextFiles: clampInteger(input.maxContextFiles, 40, 1, 100),
     maxExistingComments: clampInteger(input.maxExistingComments, 60, 0, 200),
     questionContextChars: clampInteger(input.questionContextChars, 200_000, 20_000, 600_000),
@@ -641,6 +650,8 @@ export function apply(ctx, rawConfig = {}) {
         contextChars: result.contextChars,
         omitted: result.omitted,
         truncatedDiffs: result.truncatedDiffs || [],
+        batches: Array.isArray(result.batches) ? result.batches : [],
+        batchMode: result.batchMode === true,
         finishKind: result.finishKind,
         capability: result.capability || null,
       }
@@ -1976,6 +1987,9 @@ export function apply(ctx, rawConfig = {}) {
       `模型：${record.model || '未知'}`,
       `检视规则：${capabilityText(record.capability)}`,
       `变更规模：${record.files || 0} 文件，+${record.additions || 0}/-${record.deletions || 0}`,
+      Array.isArray(record.batches) && record.batches.length > 1
+        ? `分批检视：${record.batches.length} 批（${record.batches.filter((item) => item.failed === true).length} 批失败）`
+        : '分批检视：单次',
       `结论：${record.summary || '（无）'}`,
     )
     const findings = Array.isArray(record.findings) ? record.findings : []
